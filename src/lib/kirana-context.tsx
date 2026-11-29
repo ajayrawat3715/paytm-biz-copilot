@@ -16,6 +16,7 @@ import {
   inventoryCatalog as defaultInventory,
   type InventoryItem,
 } from "./mock-data";
+import { springBackendApi, type BackendDashboardResponse } from "./backend-api";
 
 export interface CustomerRecord {
   id: string;
@@ -65,6 +66,7 @@ interface KiranaDataContextType {
     amount: number,
     items: string,
     dueDays?: number,
+    dueOn?: string,
   ) => void;
   orderInventoryStock: (itemId: string, quantity?: number) => void;
   approveAutopilotActions: () => void;
@@ -86,7 +88,16 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
   const [activeCampaigns, setActiveCampaigns] = useState<Record<string, boolean>>({});
   const [autopilotCompleted, setAutopilotCompleted] = useState(false);
 
-  // 1. Hydrate from localStorage on client
+  const syncFromBackend = (data: BackendDashboardResponse | null) => {
+    if (!data) return;
+    if (Array.isArray(data.customers)) setCustomers(data.customers);
+    if (Array.isArray(data.inventory)) setInventory(data.inventory);
+    if (Array.isArray(data.khataEntries)) setKhataEntries(data.khataEntries);
+    if (data.activeCampaigns) setActiveCampaigns(data.activeCampaigns);
+    if (typeof data.autopilotCompleted === "boolean") setAutopilotCompleted(data.autopilotCompleted);
+  };
+
+  // 1. Hydrate from localStorage on client, then sync with Spring Boot backend if available
   useEffect(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -102,6 +113,8 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
       console.warn("Failed to load Kirana store from localStorage:", e);
     }
     setHydrated(true);
+
+    void springBackendApi.getDashboard().then(syncFromBackend);
   }, []);
 
   // 2. Persist to localStorage on change
@@ -217,10 +230,12 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
         return prev;
       }
     });
+
+    void springBackendApi.applyVoiceTransaction(payload).then(syncFromBackend);
   };
 
-  // Record a customer repayment directly
-  const recordCustomerRepayment = (
+  // Internal local-only repayment helper so batch actions can send one backend call
+  const applyRepaymentLocally = (
     customerIdOrName: string,
     amount: number,
     mode: PaymentMode = "paytm_qr",
@@ -297,6 +312,17 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
     );
   };
 
+  // Record a customer repayment directly
+  const recordCustomerRepayment = (
+    customerIdOrName: string,
+    amount: number,
+    mode: PaymentMode = "paytm_qr",
+  ) => {
+    if (amount <= 0) return;
+    applyRepaymentLocally(customerIdOrName, amount, mode);
+    void springBackendApi.recordRepayment(customerIdOrName, amount, mode).then(syncFromBackend);
+  };
+
   // Add new Udhaar credit
   const addCustomerUdhar = (
     customerName: string,
@@ -304,6 +330,7 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
     amount: number,
     items: string,
     dueDays: number = 7,
+    dueOn?: string,
   ) => {
     if (!customerName || amount <= 0) return;
     const today = istToday();
@@ -346,15 +373,19 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
         items,
         amount,
         soldOn: today,
-        dueOn: istDaysFromToday(dueDays),
+        dueOn: dueOn || istDaysFromToday(dueDays),
         repayments: [],
       },
       ...prev,
     ]);
+
+    void springBackendApi
+      .addUdhar({ customer: customerName, phone, amount, items, dueDays, dueOn })
+      .then(syncFromBackend);
   };
 
   // Order & restock inventory
-  const orderInventoryStock = (itemId: string, quantity?: number) => {
+  const applyRestockLocally = (itemId: string, quantity?: number) => {
     setInventory((prev) =>
       prev.map((item) => {
         if (item.id === itemId) {
@@ -373,35 +404,40 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
     );
   };
 
+  const orderInventoryStock = (itemId: string, quantity?: number) => {
+    applyRestockLocally(itemId, quantity);
+    void springBackendApi.restockInventory(itemId, quantity).then(syncFromBackend);
+  };
+
   // Approve Autopilot 3 actions
   const approveAutopilotActions = () => {
-    // 1. Restock Parle biscuits
-    orderInventoryStock("inv-1", 24);
-
-    // 2. Activate 10% campaign
+    applyRestockLocally("inv-1", 24);
     setActiveCampaigns((prev) => ({ ...prev, "lapsed-10": true, "tuesday-flash": true }));
-
-    // 3. Collect overdue customer reminders via Paytm UPI
-    sendAllOverdueReminders(true);
-
+    customers
+      .filter((c) => c.status === "overdue" && c.balance > 0)
+      .forEach((c) => applyRepaymentLocally(c.id, c.balance, "paytm_qr"));
     setAutopilotCompleted(true);
+
+    void springBackendApi.approveAutopilot().then(syncFromBackend);
   };
 
   // Launch a campaign
   const launchCampaign = (campaignId: string) => {
     setActiveCampaigns((prev) => ({ ...prev, [campaignId]: true }));
+    void springBackendApi.launchCampaign(campaignId).then(syncFromBackend);
   };
 
   // Mark reminder sent for a customer with optional optimistic repayment
   const sendCustomerReminder = (customerId: string, optimisticCollect: boolean = true) => {
     const cust = customers.find((c) => c.id === customerId);
     if (optimisticCollect && cust && cust.balance > 0) {
-      recordCustomerRepayment(customerId, cust.balance, "paytm_qr");
+      applyRepaymentLocally(customerId, cust.balance, "paytm_qr");
     } else {
       setCustomers((prev) =>
         prev.map((c) => (c.id === customerId ? { ...c, reminded: true } : c))
       );
     }
+    void springBackendApi.remindCustomer(customerId, optimisticCollect).then(syncFromBackend);
   };
 
   // Bulk send reminders with optimistic UPI recovery
@@ -412,13 +448,17 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
 
     overdueCusts.forEach((c) => {
       if (optimisticCollect) {
-        recordCustomerRepayment(c.id, c.balance, "paytm_qr");
+        applyRepaymentLocally(c.id, c.balance, "paytm_qr");
       } else {
         setCustomers((prev) =>
           prev.map((cust) => (cust.id === c.id ? { ...cust, reminded: true } : cust))
         );
       }
     });
+
+    void springBackendApi
+      .remindAllOverdue(optimisticCollect)
+      .then((res) => syncFromBackend(res?.dashboard ?? null));
 
     return { count, totalAmount };
   };
@@ -435,6 +475,7 @@ export function KiranaDataProvider({ children }: { children: React.ReactNode }) 
     } catch {
       // ignore
     }
+    void springBackendApi.resetState().then(syncFromBackend);
   };
 
   // Computed real-time business totals

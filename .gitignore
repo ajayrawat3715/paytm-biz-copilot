@@ -35,3 +35,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Spring Boot Backend
+backend/target/
+backend/data/
+

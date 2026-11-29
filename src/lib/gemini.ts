@@ -1,4 +1,5 @@
 import { getCopilotResponse, type ChatResponse, type LanguageMode } from "./copilot-ai";
+import { springBackendApi } from "./backend-api";
 
 export function getGeminiApiKey(): string {
   try {
@@ -233,7 +234,25 @@ Remember: If language is Hindi, reply in pure, natural Devanagari Hindi. Address
     }
   }
 
-  // 2. Try calling serverless API endpoint /api/chat (which reads process.env.GEMINI_API_KEY on Vercel)
+  // 2. Try calling Spring Boot backend /api/copilot/chat if configured/running
+  try {
+    const springReply = await springBackendApi.copilotChat({
+      query: q,
+      lang: effectiveLang,
+      shopContext,
+    });
+    if (springReply?.text && typeof springReply.text === "string") {
+      return {
+        text: springReply.text.trim(),
+        suggestedAction:
+          springReply.suggestedAction || detectSuggestedAction(q, springReply.text, effectiveLang),
+      };
+    }
+  } catch (springErr) {
+    console.warn("Spring Boot /api/copilot/chat call failed:", springErr);
+  }
+
+  // 3. Try calling serverless API endpoint /api/chat (which reads process.env.GEMINI_API_KEY on Vercel)
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 9000);

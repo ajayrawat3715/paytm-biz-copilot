@@ -26,3 +26,32 @@ cd <repository-name>
 npm i
 npm run dev
 ```
+
+## Spring Boot Backend
+
+A Spring Boot 4 (Java 21+, Maven, Spring Data JPA, H2) backend lives in `backend/`.
+
+### Run the Backend
+```sh
+cd backend
+mvn spring-boot:run
+```
+The API listens on `http://localhost:8080` by default (set `VITE_API_BASE_URL=http://localhost:8080` in `.env` or use `localhost` dev mode to connect the frontend automatically).
+
+### Run Backend Tests
+```sh
+cd backend
+mvn test
+```
+
+### Key REST Endpoints
+- `GET /api/health` — Health check
+- `GET /api/dashboard` — Full hydrated merchant dashboard, customers, inventory, udhaar ledger, campaigns, and computed totals
+- `POST /api/state/reset` — Reset demo data to initial seed state
+- `GET /api/udhar` / `POST /api/udhar` — List or create udhaar credit entries
+- `POST /api/udhar/{id}/repayments` — Record partial/full repayments (`cash`, `paytm_qr`, `upi`)
+- `POST /api/voice-transactions` — Apply voice-logged credit or payment transactions
+- `GET /api/customers` / `POST /api/customers/{id}/remind` / `POST /api/customers/remind-overdue` — Customer list and reminders
+- `GET /api/inventory` / `POST /api/inventory/{id}/restock` — Inventory catalog and restocking
+- `GET /api/campaigns` / `POST /api/campaigns/{id}/launch` / `POST /api/autopilot/approve` — Growth campaigns and Bharat Autopilot
+- `POST /api/copilot/chat` — Bilingual English/Hindi copilot chat (uses `GEMINI_API_KEY` if configured, with live DB-grounded fallback)
